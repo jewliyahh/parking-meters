@@ -1,0 +1,4 @@
+# Raw city data is ~870 MB, over GitHub's 100 MB file limit
+treas_parking_payments_*.csv
+.ipynb_checkpoints/
+__pycache__/

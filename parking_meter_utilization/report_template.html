@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Uptown San Diego Parking Meter Utilization, 2026</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<style>
+  :root { --bg:#fafaf7; --card:#fff; --ink:#1d2433; --muted:#667085; --line:#e4e7ec; --accent:#2f5d8a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171c; --card:#1c2027; --ink:#e8eaed; --muted:#98a2b3; --line:#2c323c; --accent:#7fb0e0; }
+  }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif }
+  main { max-width:1000px; margin:0 auto; padding:32px 20px 64px }
+  h1 { font-size:28px; margin:0 0 4px } h2 { font-size:18px; margin:0 0 4px }
+  .sub { color:var(--muted); margin:0 0 24px }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:20px; margin-bottom:20px }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-bottom:20px }
+  .kpi { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px }
+  .kpi b { display:block; font-size:26px } .kpi span { color:var(--muted); font-size:13px }
+  .note { color:var(--muted); font-size:13px; margin:4px 0 12px }
+  select, input { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--ink) }
+  .heat { display:grid; gap:2px; margin-top:10px; font-size:12px }
+  .heat div { text-align:center; padding:8px 0; border-radius:3px; color:#10151c }
+  .heat .lbl { color:var(--muted); background:none }
+  table { width:100%; border-collapse:collapse; font-size:14px }
+  th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line) }
+  th { cursor:pointer; color:var(--muted); font-weight:600; user-select:none }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums }
+  .bar { height:8px; border-radius:4px; background:var(--accent); display:inline-block; vertical-align:middle }
+  .canvas { position:relative; height:300px }
+  #map { height:480px; border-radius:8px }
+  .legend { display:flex; gap:6px; align-items:center; font-size:12px; color:var(--muted); margin-top:8px }
+  .legend i { width:28px; height:10px; display:inline-block }
+</style>
+</head>
+<body>
+<main>
+  <h1>Uptown parking meter utilization, 2026</h1>
+  <p class="sub" id="sub"></p>
+  <div class="kpis" id="kpis"></div>
+
+  <div class="card">
+    <h2>Utilization by neighborhood</h2>
+    <p class="note">Share of enforcement minutes that were paid for, across all single-space meters in the neighborhood.</p>
+    <div class="canvas"><canvas id="nbar"></canvas></div>
+    <p class="note" id="missing"></p>
+  </div>
+
+  <div class="card">
+    <h2>Map</h2>
+    <p class="note">Each dot is one meter. Click a dot for details.</p>
+    <div id="map"></div>
+    <div class="legend">0% <span id="ramp"></span> 80%+</div>
+  </div>
+
+  <div class="card">
+    <h2>Utilization through the day</h2>
+    <p class="note">Average across enforcement days, one line per neighborhood.</p>
+    <div class="canvas"><canvas id="hourly"></canvas></div>
+  </div>
+
+  <div class="card">
+    <h2>When is it busy?</h2>
+    <p class="note">Weekday by hour. <select id="heatSel"></select></p>
+    <div class="heat" id="heat"></div>
+  </div>
+
+  <div class="card">
+    <h2>Meter poles</h2>
+    <p class="note">Click a column to sort. <select id="tblSel"></select> <input id="q" placeholder="Filter by block or pole id"></p>
+    <table><thead><tr>
+      <th data-k="pole_id">Pole</th><th data-k="block">Block</th><th data-k="neighborhood">Neighborhood</th>
+      <th class="num" data-k="transactions">Payments</th><th class="num" data-k="utilization">Utilization</th>
+    </tr></thead><tbody id="tbody"></tbody></table>
+    <p class="note" id="count"></p>
+  </div>
+
+  <div class="card">
+    <h2>How this is measured</h2>
+    <ul class="note">
+      <li><b>Utilization</b> = minutes paid for during enforcement hours ÷ enforcement minutes the meter was available.</li>
+      <li>The data records how long drivers <i>paid</i> for, not when they left, so this is an upper bound on true occupancy.</li>
+      <li>Overlapping payments on one meter (top-ups) are merged; paid time is clipped to each meter's own posted hours (mostly 8am–8pm or 10am–8pm, Monday to Saturday), taken from the city's meter inventory.</li>
+      <li>Enforcement days are days with payments at 20 or more poles, which drops holidays. A pole only counts days between its first and last payment of the year.</li>
+      <li>Multi-space kiosks are excluded because the data has no count of stalls behind each kiosk.</li>
+      <li>Meters missing from the inventory file use 8am–8pm Monday to Saturday and do not appear on the map.</li>
+      <li>The data labels Five Points as its own area; it is shown here as Middletown. Medical Complex has no matching area in the payments data.</li>
+    </ul>
+  </div>
+</main>
+
+<script>
+const D = /*__DATA__*/null;
+const M = D.meta, pct = v => (v*100).toFixed(1) + "%";
+const DAYS = ["Mon","Tue","Wed","Thu","Fri","Sat"];
+const COLORS = ["#2f5d8a","#d1722a","#3a9a6b","#a04a9b","#c2a035","#5b6b7d"];
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const present = M.order.filter(n => D.neighborhood.some(r => r.neighborhood === n));
+const missing = M.order.filter(n => !present.includes(n));
+
+document.getElementById("sub").textContent =
+  `${M.from} to ${M.to} · ${M.days} enforcement days · ${M.poles.toLocaleString()} single-space meters`;
+document.getElementById("kpis").innerHTML = [
+  [pct(M.overall), "overall utilization"],
+  [pct(Math.max(...D.neighborhood.map(r=>r.utilization))), "busiest neighborhood: " + D.neighborhood.slice().sort((a,b)=>b.utilization-a.utilization)[0].neighborhood],
+  [D.poles.filter(p=>p.utilization>=0.6).length, "poles at 60% or more"],
+  [D.poles.filter(p=>p.utilization<0.15).length, "poles under 15%"],
+].map(([v,l]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join("");
+if (missing.length) document.getElementById("missing").textContent =
+  "No payments data found for: " + missing.join(", ") + ".";
+
+Chart.defaults.color = css("--muted");
+Chart.defaults.borderColor = css("--line");
+const byN = Object.fromEntries(D.neighborhood.map(r => [r.neighborhood, r]));
+new Chart(nbar, { type:"bar",
+  data:{ labels:present, datasets:[{ data:present.map(n=>byN[n].utilization*100), backgroundColor:css("--accent") }] },
+  options:{ maintainAspectRatio:false, plugins:{ legend:{display:false}, tooltip:{callbacks:{
+    label:c => `${c.parsed.y.toFixed(1)}% across ${byN[c.label].poles} meters` }}},
+    scales:{ y:{ beginAtZero:true, title:{display:true,text:"Utilization (%)"} } } } });
+
+const hl = h => (h%12||12) + (h<12?"a":"p");
+// Map
+const rampColor = u => { const t = Math.min(u/0.8,1); return `hsl(${50-t*50} ${75+t*10}% ${60-t*20}%)`; };
+document.getElementById("ramp").innerHTML = Array.from({length:10},(_,i)=>`<i style="background:${rampColor(i/9*0.8)};width:14px"></i>`).join("");
+const located = D.poles.filter(p => p.lat != null && p.lon != null);
+const map = L.map("map");
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom:19, attribution:"&copy; OpenStreetMap contributors" }).addTo(map);
+const markers = located.map(p => L.circleMarker([p.lat,p.lon], { radius:5, weight:1, color:"#333", fillColor:rampColor(p.utilization), fillOpacity:.9 })
+  .bindPopup(`<b>${p.pole_id}</b> · ${p.block}<br>${p.neighborhood}<br>${pct(p.utilization)} utilization<br>${p.transactions.toLocaleString()} payments<br>Hours ${hl(p.start_hour)}–${hl(p.end_hour)}`).addTo(map));
+map.fitBounds(L.featureGroup(markers).getBounds().pad(0.05));
+
+const hours = [...new Set(D.weekday_hour.map(r=>r.hour))].sort((a,b)=>a-b);
+const cell = (n,wd,h) => D.weekday_hour.find(r=>r.neighborhood===n && r.weekday===wd && r.hour===h);
+const hourlyFor = n => hours.map(h => {
+  const rows = D.weekday_hour.filter(r=>r.neighborhood===n && r.hour===h);
+  const a = rows.reduce((s,r)=>s+r.available_min,0);
+  return a ? rows.reduce((s,r)=>s+r.paid_min,0)/a*100 : null; });
+new Chart(document.getElementById("hourly"), { type:"line",
+  data:{ labels:hours.map(hl), datasets:present.map((n,i)=>({ label:n, data:hourlyFor(n), borderColor:COLORS[i%6],
+    backgroundColor:COLORS[i%6], tension:.3, pointRadius:2 })) },
+  options:{ maintainAspectRatio:false, scales:{ y:{ beginAtZero:true, title:{display:true,text:"Utilization (%)"} } } } });
+
+const heatSel = document.getElementById("heatSel");
+heatSel.innerHTML = present.map(n=>`<option>${n}</option>`).join("");
+function drawHeat() {
+  const n = heatSel.value;
+  let html = `<div class="lbl"></div>` + DAYS.map(d=>`<div class="lbl">${d}</div>`).join("");
+  for (const h of hours) {
+    html += `<div class="lbl">${hl(h)}</div>`;
+    for (let wd=0; wd<6; wd++) {
+      const c = cell(n,wd,h), u = c ? c.utilization : 0;
+      const t = Math.min(u/0.7,1);
+      html += `<div title="${pct(u)}" style="background:hsl(210 ${30+t*45}% ${95-t*55}%)">${Math.round(u*100)}</div>`;
+    }
+  }
+  const g = document.getElementById("heat");
+  g.style.gridTemplateColumns = "40px repeat(6,1fr)"; g.innerHTML = html;
+}
+heatSel.onchange = drawHeat; drawHeat();
+
+const tblSel = document.getElementById("tblSel");
+tblSel.innerHTML = `<option value="">All neighborhoods</option>` + present.map(n=>`<option>${n}</option>`).join("");
+let sortK = "utilization", sortDir = -1;
+function drawTable() {
+  const q = document.getElementById("q").value.toLowerCase();
+  const rows = D.poles.filter(p => (!tblSel.value || p.neighborhood===tblSel.value) &&
+      (p.pole_id+" "+p.block).toLowerCase().includes(q))
+    .sort((a,b) => (a[sortK]>b[sortK]?1:-1)*sortDir);
+  document.getElementById("count").textContent = `${rows.length} poles` + (rows.length>200 ? ", showing the first 200" : "");
+  document.getElementById("tbody").innerHTML = rows.slice(0,200).map(p => `<tr><td>${p.pole_id}</td><td>${p.block}</td>
+    <td>${p.neighborhood}</td><td class="num">${p.transactions.toLocaleString()}</td>
+    <td class="num"><span class="bar" style="width:${p.utilization*60}px"></span> ${pct(p.utilization)}</td></tr>`).join("");
+}
+document.querySelectorAll("th").forEach(th => th.onclick = () => {
+  const k = th.dataset.k; sortDir = (k===sortK) ? -sortDir : -1; sortK = k; drawTable(); });
+tblSel.onchange = drawTable; document.getElementById("q").oninput = drawTable; drawTable();
+</script>
+</body>
+</html>

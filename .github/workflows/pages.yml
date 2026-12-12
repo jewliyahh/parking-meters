@@ -1,0 +1,38 @@
+name: Deploy parking report
+
+on:
+  push:
+    branches: [main]
+    paths: ["parking_meter_utilization/index.html", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # Publish only the report, not the notebook, code or data files.
+      - name: Stage site
+        run: |
+          mkdir site
+          cp parking_meter_utilization/index.html site/
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
