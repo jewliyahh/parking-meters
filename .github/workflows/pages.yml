@@ -1,10 +1,23 @@
-name: Deploy parking report
+# Rebuilds the parking utilization page from the city's live data and publishes it
+# to GitHub Pages. NOT active in the repo it was written in: move this file to
+# .github/workflows/pages.yml at the ROOT of the repo that hosts the page
+# (see SETUP_NEW_REPO.md). It assumes build_site.py, parking_utils.py,
+# report_template.html and requirements.txt are at that repo's root.
+name: Build and deploy parking dashboard
 
 on:
+  schedule:
+    # Daily at 20:30 UTC. The city refreshes the payments file about 19:00 UTC.
+    - cron: "30 20 * * *"
+  workflow_dispatch:        # "Run workflow" button in the Actions tab
   push:
-    branches: [main]
-    paths: ["parking_meter_utilization/index.html", ".github/workflows/pages.yml"]
-  workflow_dispatch:
+    branches: [main]        # change if your default branch has another name
+    paths:
+      - "build_site.py"
+      - "parking_utils.py"
+      - "report_template.html"
+      - "requirements.txt"
+      - ".github/workflows/pages.yml"
 
 permissions:
   contents: read
@@ -16,23 +29,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-24.04
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
-      # Publish only the report, not the notebook, code or data files.
-      - name: Stage site
-        run: |
-          mkdir site
-          cp parking_meter_utilization/index.html site/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # Downloads ~900 MB from data.sandiego.gov, runs the pipeline and writes site/index.html.
+      # Exits non-zero on implausible data, which keeps the previous page live.
+      - name: Build page
+        run: python build_site.py --out site
 
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site
 
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4

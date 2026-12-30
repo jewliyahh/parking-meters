@@ -1,2 +1,4 @@
-
-treas_parking_payments_2026_datasd.csv
+data_cache/
+site/
+__pycache__/
+*.csv
